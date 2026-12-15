@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { createClient } from '@supabase/supabase-js';
-import { TW_CITY_CENTERS, haversineKm } from '../constants/city_centers';
+import { TW_CITY_CENTERS } from '../constants/city_centers';
+import { drivingKmTo, tieredSurcharge, FULL_RATE_UNTIL_KM } from '../services/charterSurcharge';
 
 /**
  * AI 客服知識庫（2026-12-15）
@@ -41,9 +42,6 @@ const REGION_LABELS: Record<string, string> = {
   south: '南部',
   east: '東部',
 };
-
-/** 跟 pricing.ts /charter-surcharge 同一套算法：直線距離 × 1.3 路程係數 */
-const ROAD_FACTOR = 1.3;
 
 const byVehicle = (a: { vehicle_type: string }, b: { vehicle_type: string }) =>
   VEHICLE_ORDER.indexOf(a.vehicle_type) - VEHICLE_ORDER.indexOf(b.vehicle_type);
@@ -110,17 +108,24 @@ async function buildKnowledge(): Promise<string> {
   }
   const rates = [...(crossRegion.data || [])].sort(byVehicle);
   const freeKm = rates[0]?.free_km ?? 50;
-  lines.push('- 跨區費：包車行程以「行程所在的城市」為中心。上車地點、下車地點、行程中停靠的地點，只要有任何一個離這個城市比較遠（路程超過 ' +
-    `${freeKm} 公里），超過的部分要按公里加收；全部都在行程城市附近（例如住台北、玩台北）就不會有跨區費。`);
+  lines.push('- 跨區費：包車行程以「行程所在的城市」為中心。上車地點、下車地點、行程中停靠的地點，只要有任何一個離這個城市比較遠，' +
+    '就要收跨區費；全部都在行程城市附近（例如住台北、玩台北）就不會有跨區費。');
+  lines.push(`  - 算法：用實際開車距離算「來回」公里數（司機要開過去再開回來）。來回 ${freeKm} 公里內免費；` +
+    `${freeKm}～${FULL_RATE_UNTIL_KM} 公里按每公里費率全額收；超過 ${FULL_RATE_UNTIL_KM} 公里的部分半價`);
   lines.push('  - 每公里費率：' + rates.map((r) => `${VEHICLE_NAMES[r.vehicle_type] || r.vehicle_type} ${r.rate_per_km} 元`).join('、'));
   const from = TW_CITY_CENTERS['台北'];
-  const to = TW_CITY_CENTERS['新竹'];
-  if (from && to) {
-    // 跟 pricing.ts /charter-surcharge 用同一個 haversineKm，金額才會一致
-    const roadKm = haversineKm(from.lat, from.lng, to.lat, to.lng) * ROAD_FACTOR;
-    const excess = Math.max(0, roadKm - freeKm);
-    lines.push(`  - 舉例：在台北市上車，包新竹的行程。台北市到新竹市路程約 ${Math.round(roadKm)} 公里，超過 ${freeKm} 公里的約 ${Math.round(excess)} 公里要收跨區費：` +
-      rates.map((r) => `${VEHICLE_NAMES[r.vehicle_type] || r.vehicle_type} 約 ${Math.round(excess * r.rate_per_km)} 元`).join('、'));
+  if (from && rates.length) {
+    // 跟 pricing.ts /charter-surcharge 同一套算法（services/charterSurcharge.ts），金額才會一致
+    const examples = ['宜蘭', '新竹', '台中', '高雄'].filter((c) => TW_CITY_CENTERS[c]);
+    const kms = await Promise.all(
+      examples.map((c) => drivingKmTo([from], TW_CITY_CENTERS[c]).then((r) => r.km[0]))
+    );
+    lines.push('  - 舉例（在台北市上車、下車，包其他城市的行程）：');
+    examples.forEach((c, i) => {
+      const rt = kms[i] * 2;
+      lines.push(`    - 台北市到${c}市單程約 ${Math.round(kms[i])} 公里，來回約 ${Math.round(rt)} 公里：` +
+        rates.map((r) => `${VEHICLE_NAMES[r.vehicle_type] || r.vehicle_type} 約 ${tieredSurcharge(rt, Number(r.rate_per_km), Number(r.free_km)).surcharge} 元`).join('、'));
+    });
   }
   lines.push('  - APP 下單頁面的跨區費只依上車、下車地點計算；行程中停靠的地點如果離行程城市比較遠，這部分跨區費由司機在現場依實際路程另外收取');
   lines.push('  - 包車有加購接送機時，免收跨區費');

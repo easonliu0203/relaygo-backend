@@ -12,6 +12,7 @@ import {
   CITY_TO_REGION,
   haversineKm,
 } from '../constants/city_centers';
+import { drivingKmTo, tieredSurcharge, FULL_RATE_UNTIL_KM } from '../services/charterSurcharge';
 
 const router = Router();
 
@@ -485,15 +486,15 @@ router.get('/charter-surcharge', async (req: Request, res: Response) => {
 
     console.log(`[Charter Surcharge] 輸入座標: pickup=(${pLat}, ${pLng}) dropoff=(${dLat}, ${dLng}) city=${destCity} center=(${cityInfo.lat}, ${cityInfo.lng})`);
 
-    // ✅ 2026-03-21: 新跨區費公式
-    // 距離 = max(上車地→城市中心, 下車地→城市中心) × 1.3 路程係數
-    // 跨區費 = (距離 - free_km) × 費率    ← 只收超出部分
-    const ROAD_FACTOR = 1.3; // 直線距離 → 公路距離粗估係數
-
-    const pickupToCenter  = haversineKm(pLat, pLng, cityInfo.lat, cityInfo.lng);
-    const dropoffToCenter = haversineKm(dLat, dLng, cityInfo.lat, cityInfo.lng);
-    const maxStraightDist = Math.max(pickupToCenter, dropoffToCenter);
-    const estimatedRoadKm = maxStraightDist * ROAD_FACTOR;
+    // ✅ 2026-12-15: 新跨區費公式（見 services/charterSurcharge.ts）
+    // 計費路程 = 2 × max(上車地→城市中心, 下車地→城市中心) 實際開車距離
+    const center = { lat: cityInfo.lat, lng: cityInfo.lng };
+    const { km: [pickupToCenter, dropoffToCenter], source: distanceSource } = await drivingKmTo(
+      [{ lat: pLat, lng: pLng }, { lat: dLat, lng: dLng }],
+      center
+    );
+    const oneWayKm = Math.max(pickupToCenter, dropoffToCenter);
+    const roundTripKm = oneWayKm * 2;
 
     // 3. 取得跨區費率
     const { data: rateRow, error: rateErr } = await supabase
@@ -514,11 +515,11 @@ router.get('/charter-surcharge', async (req: Request, res: Response) => {
 
     const { rate_per_km, free_km } = rateRow;
 
-    // 4. 只收超出 free_km 的部分
-    const excessKm  = Math.max(0, estimatedRoadKm - free_km);
-    const surcharge = excessKm > 0 ? Math.round(excessKm * rate_per_km) : 0;
+    // 4. 分段收費：free_km 內免費、到 200 km 全額、200 km 以上半價
+    const { surcharge, fullKm, farKm } = tieredSurcharge(roundTripKm, Number(rate_per_km), Number(free_km));
+    const r1 = (n: number) => Math.round(n * 10) / 10;
 
-    console.log(`[Charter Surcharge] 城市: ${destCity} | pickup→中心: ${pickupToCenter.toFixed(1)}km | dropoff→中心: ${dropoffToCenter.toFixed(1)}km | max: ${maxStraightDist.toFixed(1)}km | ×${ROAD_FACTOR}=${estimatedRoadKm.toFixed(1)}km | 超出${free_km}km: ${excessKm.toFixed(1)}km | 費率: ${rate_per_km}/km | 跨區費: ${surcharge}`);
+    console.log(`[Charter Surcharge] 城市: ${destCity} | pickup→中心: ${pickupToCenter.toFixed(1)}km | dropoff→中心: ${dropoffToCenter.toFixed(1)}km | 來回: ${roundTripKm.toFixed(1)}km (${distanceSource}) | 全額 ${fullKm.toFixed(1)}km + 半價 ${farKm.toFixed(1)}km | 費率: ${rate_per_km}/km | 跨區費: ${surcharge}`);
 
     return res.json({
       success: true,
@@ -526,14 +527,23 @@ router.get('/charter-surcharge', async (req: Request, res: Response) => {
         surcharge,
         city: destCity,
         city_region: cityInfo.region,
-        straight_distance_km: Math.round(maxStraightDist * 10) / 10,
-        estimated_road_km: Math.round(estimatedRoadKm * 10) / 10,
-        excess_km: Math.round(excessKm * 10) / 10,
-        pickup_to_city_km: Math.round(pickupToCenter * 10) / 10,
-        dropoff_to_city_km: Math.round(dropoffToCenter * 10) / 10,
-        road_factor: ROAD_FACTOR,
+        // estimated_road_km = 計費用的來回公里（APP 顯示「跨區費 (城市 Xkm)」用這個）
+        estimated_road_km: r1(roundTripKm),
+        one_way_km: r1(oneWayKm),
+        round_trip_km: r1(roundTripKm),
+        excess_km: r1(fullKm + farKm),
+        full_rate_km: r1(fullKm),
+        half_rate_km: r1(farKm),
+        pickup_to_city_km: r1(pickupToCenter),
+        dropoff_to_city_km: r1(dropoffToCenter),
+        straight_distance_km: r1(Math.max(
+          haversineKm(pLat, pLng, cityInfo.lat, cityInfo.lng),
+          haversineKm(dLat, dLng, cityInfo.lat, cityInfo.lng)
+        )),
+        distance_source: distanceSource,
         rate_per_km,
         free_km,
+        full_rate_until_km: FULL_RATE_UNTIL_KM,
         is_charged: surcharge > 0,
       },
     });
