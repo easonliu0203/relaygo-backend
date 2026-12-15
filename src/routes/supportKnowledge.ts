@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { createClient } from '@supabase/supabase-js';
+import { TW_CITY_CENTERS, haversineKm } from '../constants/city_centers';
 
 /**
  * AI 客服知識庫（2026-12-15）
@@ -40,6 +41,9 @@ const REGION_LABELS: Record<string, string> = {
   south: '南部',
   east: '東部',
 };
+
+/** 跟 pricing.ts /charter-surcharge 同一套算法：直線距離 × 1.3 路程係數 */
+const ROAD_FACTOR = 1.3;
 
 const byVehicle = (a: { vehicle_type: string }, b: { vehicle_type: string }) =>
   VEHICLE_ORDER.indexOf(a.vehicle_type) - VEHICLE_ORDER.indexOf(b.vehicle_type);
@@ -104,9 +108,19 @@ async function buildKnowledge(): Promise<string> {
       `- ${region}｜${VEHICLE_NAMES[r.vehicle_type] || r.vehicle_type}｜${r.duration_hours} 小時 ${Number(r.base_price)} 元｜超時每小時 ${Number(r.overtime_rate)} 元`
     );
   }
-  lines.push('- 包車行程若離開出發城市太遠，會加收跨區費：');
-  for (const r of [...(crossRegion.data || [])].sort(byVehicle)) {
-    lines.push(`  - ${VEHICLE_NAMES[r.vehicle_type] || r.vehicle_type}：超過 ${r.free_km} 公里的部分，每公里 ${r.rate_per_km} 元`);
+  const rates = [...(crossRegion.data || [])].sort(byVehicle);
+  const freeKm = rates[0]?.free_km ?? 50;
+  lines.push('- 跨區費：包車行程以「行程所在的城市」為中心。上車或下車地點離這個城市越遠，路程超過 ' +
+    `${freeKm} 公里的部分要按公里加收；在同一個城市上下車（例如住台北、玩台北）不會有跨區費。`);
+  lines.push('  - 每公里費率：' + rates.map((r) => `${VEHICLE_NAMES[r.vehicle_type] || r.vehicle_type} ${r.rate_per_km} 元`).join('、'));
+  const from = TW_CITY_CENTERS['台北'];
+  const to = TW_CITY_CENTERS['新竹'];
+  if (from && to) {
+    // 跟 pricing.ts /charter-surcharge 用同一個 haversineKm，金額才會一致
+    const roadKm = haversineKm(from.lat, from.lng, to.lat, to.lng) * ROAD_FACTOR;
+    const excess = Math.max(0, roadKm - freeKm);
+    lines.push(`  - 舉例：在台北市上車，包新竹的行程。台北市到新竹市路程約 ${Math.round(roadKm)} 公里，超過 ${freeKm} 公里的約 ${Math.round(excess)} 公里要收跨區費：` +
+      rates.map((r) => `${VEHICLE_NAMES[r.vehicle_type] || r.vehicle_type} 約 ${Math.round(excess * r.rate_per_km)} 元`).join('、'));
   }
   lines.push('  - 實際跨區費由系統依上下車地點自動計算，在下單頁面顯示');
   lines.push('  - 包車有加購接送機時，免收跨區費');
