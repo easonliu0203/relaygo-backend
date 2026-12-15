@@ -110,8 +110,8 @@ async function buildKnowledge(): Promise<string> {
   }
   const rates = [...(crossRegion.data || [])].sort(byVehicle);
   const freeKm = rates[0]?.free_km ?? 50;
-  lines.push('- 跨區費：包車行程以「行程所在的城市」為中心。上車或下車地點離這個城市越遠，路程超過 ' +
-    `${freeKm} 公里的部分要按公里加收；在同一個城市上下車（例如住台北、玩台北）不會有跨區費。`);
+  lines.push('- 跨區費：包車行程以「行程所在的城市」為中心。上車地點、下車地點、行程中停靠的地點，只要有任何一個離這個城市比較遠（路程超過 ' +
+    `${freeKm} 公里），超過的部分要按公里加收；全部都在行程城市附近（例如住台北、玩台北）就不會有跨區費。`);
   lines.push('  - 每公里費率：' + rates.map((r) => `${VEHICLE_NAMES[r.vehicle_type] || r.vehicle_type} ${r.rate_per_km} 元`).join('、'));
   const from = TW_CITY_CENTERS['台北'];
   const to = TW_CITY_CENTERS['新竹'];
