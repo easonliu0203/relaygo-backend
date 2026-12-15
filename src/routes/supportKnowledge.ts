@@ -122,7 +122,7 @@ async function buildKnowledge(): Promise<string> {
     lines.push(`  - 舉例：在台北市上車，包新竹的行程。台北市到新竹市路程約 ${Math.round(roadKm)} 公里，超過 ${freeKm} 公里的約 ${Math.round(excess)} 公里要收跨區費：` +
       rates.map((r) => `${VEHICLE_NAMES[r.vehicle_type] || r.vehicle_type} 約 ${Math.round(excess * r.rate_per_km)} 元`).join('、'));
   }
-  lines.push('  - 實際跨區費由系統依上下車地點自動計算，在下單頁面顯示');
+  lines.push('  - APP 下單頁面的跨區費只依上車、下車地點計算；行程中停靠的地點如果離行程城市比較遠，這部分跨區費由司機在現場依實際路程另外收取');
   lines.push('  - 包車有加購接送機時，免收跨區費');
 
   lines.push('', '# 包車行程方案');
@@ -155,6 +155,10 @@ async function buildKnowledge(): Promise<string> {
     lines.push(`- 下單時先付訂金，訂金為訂單金額的 ${Math.round(depositRate * 100)}%`);
   }
   lines.push('- 出發前 2 小時內才下的急單，需全額付款');
+
+  // 常見規則：公司規定、資料庫沒有的。新增規則加在這裡
+  lines.push('', '# 常見規則');
+  lines.push('- 包車跨區費：上車、下車、行程中停靠的地點只要有一個離行程城市比較遠，就會收跨區費。APP 下單時只先算上下車地點；停靠點造成的跨區費，由司機在現場依實際路程另外收取。');
 
   const policyText = policy.data?.content ? htmlToText(policy.data.content) : '';
   if (policyText) {
